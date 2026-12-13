@@ -1,0 +1,45 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Test game rules
+        run: |
+          mkdir -p /tmp/rules
+          javac -d /tmp/rules app/src/main/java/uz/karnod/shashka/Game.java tests/GameTest.java
+          java -cp /tmp/rules uz.karnod.shashka.GameTest
+      - name: Build APK
+        run: gradle --no-daemon :app:assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Shashka-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+      - name: Publish APK to the apk branch
+        run: |
+          mkdir /tmp/apk
+          cp app/build/outputs/apk/debug/app-debug.apk /tmp/apk/Shashka.apk
+          cd /tmp/apk
+          git init -q -b apk
+          git add Shashka.apk
+          git -c user.name=github-actions -c user.email=41898282+github-actions[bot]@users.noreply.github.com commit -q -m "APK from ${GITHUB_SHA}"
+          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" apk
+        env:
+          GH_TOKEN: ${{ github.token }}
