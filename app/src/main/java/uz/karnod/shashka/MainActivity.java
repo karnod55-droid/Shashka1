@@ -1,6 +1,10 @@
 package uz.karnod.shashka;
 
+import android.Manifest;
 import android.app.Activity;
+import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothDevice;
+import android.content.pm.PackageManager;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Color;
@@ -30,10 +34,11 @@ import android.widget.TextView;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Set;
 import java.util.Random;
 
 public class MainActivity extends Activity implements ReaderLayout.Listener {
-    private static final int MENU = 0, GAME = 1, SETTINGS = 2, HELP = 3, TALKBACK = 4;
+    private static final int MENU = 0, GAME = 1, SETTINGS = 2, HELP = 3, TALKBACK = 4, BLUETOOTH = 5;
     private static final int RU = 0, UZ = 1;
     private static final float[] RATES = {0.8f, 1f, 1.3f, 1.6f, 2f, 2.5f};
 
@@ -57,6 +62,10 @@ public class MainActivity extends Activity implements ReaderLayout.Listener {
     private int generation;
     private boolean talkbackAccepted;
     private long lastBack;
+    private BtLink link;
+    private int btColor = Game.WHITE;
+    private Runnable afterPermission;
+    private String btStatus = "";
 
     @Override
     protected void onCreate(Bundle state) {
@@ -122,6 +131,7 @@ public class MainActivity extends Activity implements ReaderLayout.Listener {
 
     @Override
     protected void onDestroy() {
+        closeLink();
         speaker.shutdown();
         sounds.release();
         super.onDestroy();
@@ -261,6 +271,7 @@ public class MainActivity extends Activity implements ReaderLayout.Listener {
         else if (screen == GAME) buildGame();
         else if (screen == SETTINGS) buildSettings();
         else if (screen == HELP) buildHelp();
+        else if (screen == BLUETOOTH) buildBluetooth();
         else buildTalkback();
     }
 
@@ -305,6 +316,8 @@ public class MainActivity extends Activity implements ReaderLayout.Listener {
         }
         button(tr("Новая игра с телефоном", "Telefon bilan yangi o'yin"), () -> start(false));
         button(tr("Новая игра вдвоём", "Ikki kishilik yangi o'yin"), () -> start(true));
+        button(tr("Игра по Bluetooth", "Bluetooth orqali o'yin"),
+                () -> show(BLUETOOTH, tr("Игра по Bluetooth.", "Bluetooth orqali o'yin."), true));
         button(tr("Настройки", "Sozlamalar"), () -> show(SETTINGS, tr("Настройки.", "Sozlamalar."), true));
         button(tr("Помощь", "Yordam"), () -> show(HELP, tr("Помощь.", "Yordam."), true));
         button(tr("Выход", "Chiqish"), this::finish);
@@ -317,6 +330,7 @@ public class MainActivity extends Activity implements ReaderLayout.Listener {
     }
 
     private int human() {
+        if (link != null) return btColor;
         return prefs.getInt("human", Game.WHITE);
     }
 
@@ -349,6 +363,10 @@ public class MainActivity extends Activity implements ReaderLayout.Listener {
             if (ok) result.add(m);
         }
         return result;
+    }
+
+    private boolean bt() {
+        return link != null;
     }
 
     private boolean humanTurn() {
@@ -396,7 +414,8 @@ public class MainActivity extends Activity implements ReaderLayout.Listener {
     private void tap(int square) {
         if (!root.active && !systemReaderOn()) return;
         if (!humanTurn()) {
-            announce(game.winner != 0 ? resultText() : tr("Подождите, ходит телефон.", "Kuting, telefon yurmoqda."));
+            announce(game.winner != 0 ? resultText() : bt() ? tr("Подождите, ходит соперник.", "Kuting, raqib yurmoqda.")
+                    : tr("Подождите, ходит телефон.", "Kuting, telefon yurmoqda."));
             return;
         }
         if (!path.isEmpty()) {
@@ -459,6 +478,7 @@ public class MainActivity extends Activity implements ReaderLayout.Listener {
     }
 
     private void start(boolean two) {
+        closeLink();
         generation++;
         thinking = false;
         prefs.edit().putBoolean("two", two).putInt("human", prefs.getInt("color", Game.WHITE)).apply();
@@ -473,11 +493,13 @@ public class MainActivity extends Activity implements ReaderLayout.Listener {
     }
 
     private void save() {
+        if (bt()) return;
         prefs.edit().putString("game", game.save()).apply();
     }
 
     private void finishMove(Game.Move move) {
         String who = twoPlayers() ? sideName(game.turn) : tr("Вы", "Siz");
+        if (bt()) link.send("M " + move.encode());
         String text = who + ": " + moveText(move);
         path.clear();
         play(move);
@@ -500,7 +522,7 @@ public class MainActivity extends Activity implements ReaderLayout.Listener {
     }
 
     private void computerIfNeeded(String before) {
-        if (screen != GAME || game == null || game.winner != 0 || twoPlayers() || game.turn == human() || thinking) {
+        if (bt() || screen != GAME || game == null || game.winner != 0 || twoPlayers() || game.turn == human() || thinking) {
             return;
         }
         thinking = true;
@@ -524,6 +546,10 @@ public class MainActivity extends Activity implements ReaderLayout.Listener {
     }
 
     private void undo() {
+        if (bt()) {
+            announce(tr("В игре по Bluetooth отмена недоступна.", "Bluetooth o'yinida qaytarish yo'q."));
+            return;
+        }
         if (game.history.isEmpty()) {
             announce(tr("Отменять нечего.", "Qaytaradigan yurish yo'q."));
             return;
@@ -565,6 +591,10 @@ public class MainActivity extends Activity implements ReaderLayout.Listener {
 
     private String turnText() {
         if (thinking) return tr("Ходит телефон.", "Telefon yurmoqda.");
+        if (bt() && game.winner == 0) {
+            return game.turn == btColor ? tr("Ваш ход.", "Sizning navbatingiz.")
+                    : tr("Ходит соперник.", "Raqib yurmoqda.");
+        }
         return (game.turn == Game.WHITE ? tr("Ход белых.", "Oqlar yuradi.") : tr("Ход чёрных.", "Qoralar yuradi."));
     }
 
@@ -572,7 +602,7 @@ public class MainActivity extends Activity implements ReaderLayout.Listener {
         if (game.winner == Game.DRAW) return tr("Ничья. ", "Durang. ");
         if (!twoPlayers()) {
             return game.winner == human() ? tr("Вы победили! ", "Siz yutdingiz! ")
-                    : tr("Победил телефон. ", "Telefon yutdi. ");
+                    : bt() ? tr("Победил соперник. ", "Raqib yutdi. ") : tr("Победил телефон. ", "Telefon yutdi. ");
         }
         return game.winner == Game.WHITE ? tr("Победили белые! ", "Oqlar yutdi! ") : tr("Победили чёрные! ", "Qoralar yutdi! ");
     }
@@ -613,6 +643,176 @@ public class MainActivity extends Activity implements ReaderLayout.Listener {
             text.append(name).append(": ").append(squares, 0, squares.length() - 2).append(". ");
         }
         return text.toString();
+    }
+
+    // ---------- bluetooth ----------
+
+    private void closeLink() {
+        if (link != null) link.close();
+        link = null;
+    }
+
+    private BluetoothAdapter adapter() {
+        return BluetoothAdapter.getDefaultAdapter();
+    }
+
+    /** Runs the action once the Bluetooth permission is granted (needed on Android 12 and later). */
+    private void withPermission(Runnable action) {
+        if (checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+                || android.os.Build.VERSION.SDK_INT < 31) {
+            action.run();
+        } else {
+            afterPermission = action;
+            requestPermissions(new String[]{Manifest.permission.BLUETOOTH_CONNECT}, 7);
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
+        Runnable action = afterPermission;
+        afterPermission = null;
+        if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED && action != null) action.run();
+        else announce(tr("Без разрешения Bluetooth игра невозможна.", "Bluetooth ruxsatisiz o'yin mumkin emas."));
+    }
+
+    private void buildBluetooth() {
+        back();
+        String help = tr("Сначала соедините два телефона в настройках Bluetooth. Один создаёт игру и играет белыми, другой подключается и играет чёрными.",
+                "Avval ikkala telefonni Bluetooth sozlamalarida juftlang. Biri o'yin yaratadi va oq bilan o'ynaydi, ikkinchisi ulanadi va qora bilan o'ynaydi.");
+        button(help, () -> announce(help));
+        if (!btStatus.isEmpty()) button(btStatus, () -> announce(btStatus));
+        button(tr("Настройки Bluetooth", "Bluetooth sozlamalari"), () -> {
+            try {
+                startActivity(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS));
+            } catch (RuntimeException e) {
+                announce(tr("Не удалось открыть.", "Ochib bo'lmadi."));
+            }
+        });
+        button(tr("Создать игру и ждать соперника", "O'yin yaratish va raqibni kutish"),
+                () -> withPermission(this::hostGame));
+        button(tr("Подключиться к другу:", "Do'stga ulanish:"), () -> announce(
+                tr("Выберите телефон из списка ниже.", "Quyidagi ro'yxatdan telefonni tanlang.")));
+        BluetoothAdapter adapter = adapter();
+        if (adapter == null) {
+            String none = tr("Bluetooth на этом телефоне нет.", "Bu telefonda Bluetooth yo'q.");
+            button(none, () -> announce(none));
+            return;
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 31
+                && checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+            button(tr("Разрешить Bluetooth", "Bluetoothga ruxsat berish"), () -> withPermission(() ->
+                    show(BLUETOOTH, tr("Разрешено.", "Ruxsat berildi."), false)));
+            return;
+        }
+        try {
+            Set<BluetoothDevice> paired = adapter.getBondedDevices();
+            if (paired == null || paired.isEmpty()) {
+                String none = tr("Соединённых телефонов нет. Откройте настройки Bluetooth.",
+                        "Juftlangan telefon yo'q. Bluetooth sozlamalarini oching.");
+                button(none, () -> announce(none));
+            } else {
+                for (BluetoothDevice device : paired) {
+                    String name = device.getName() == null ? device.getAddress() : device.getName();
+                    button(name, () -> joinGame(device));
+                }
+            }
+        } catch (SecurityException e) {
+            announce(tr("Нет разрешения Bluetooth.", "Bluetooth ruxsati yo'q."));
+        }
+    }
+
+    private BtLink.Listener linkListener(final BtLink mine) {
+        return new BtLink.Listener() {
+            @Override
+            public void onConnected(boolean host) {
+                runOnUiThread(() -> {
+                    if (link != mine) return;
+                    btColor = host ? Game.WHITE : Game.BLACK;
+                    game = new Game();
+                    path.clear();
+                    thinking = false;
+                    generation++;
+                    String text = tr("Соединено. ", "Ulandi. ") + (host
+                            ? tr("Вы играете белыми, ваш ход. ", "Siz oqlar bilan o'ynaysiz, sizning navbatingiz. ")
+                            : tr("Вы играете чёрными, ходит соперник. ", "Siz qoralar bilan o'ynaysiz, raqib yuradi. "));
+                    show(GAME, text, true);
+                });
+            }
+
+            @Override
+            public void onLine(String line) {
+                runOnUiThread(() -> {
+                    if (link != mine || game == null || !line.startsWith("M ")) return;
+                    Game.Move found = null;
+                    for (Game.Move m : game.moves()) if (m.encode().equals(line.substring(2))) found = m;
+                    if (found == null || game.turn == btColor) return;
+                    play(found);
+                    String text = tr("Соперник: ", "Raqib: ") + moveText(found)
+                            + (game.winner != 0 ? resultText() : tr("Ваш ход.", "Sizning navbatingiz."));
+                    path.clear();
+                    if (screen == GAME) show(GAME, text, false);
+                    else announce(text);
+                });
+            }
+
+            @Override
+            public void onClosed(boolean wasConnected) {
+                runOnUiThread(() -> {
+                    if (link != mine) return;
+                    link = null;
+                    path.clear();
+                    game = null;
+                    btStatus = "";
+                    String text = wasConnected ? tr("Соперник отключился.", "Raqib uzildi.")
+                            : tr("Не удалось соединиться.", "Ulanib bo'lmadi.");
+                    if (screen == GAME || screen == BLUETOOTH) show(screen == GAME ? MENU : BLUETOOTH, text, true);
+                    else announce(text);
+                });
+            }
+        };
+    }
+
+    private void hostGame() {
+        BluetoothAdapter adapter = adapter();
+        if (adapter == null || !adapter.isEnabled()) {
+            announce(tr("Включите Bluetooth.", "Bluetoothni yoqing."));
+            return;
+        }
+        closeLink();
+        final BtLink[] holder = new BtLink[1];
+        holder[0] = new BtLink(new BtLink.Listener() {
+            @Override public void onConnected(boolean host) { linkListener(holder[0]).onConnected(host); }
+            @Override public void onLine(String line) { linkListener(holder[0]).onLine(line); }
+            @Override public void onClosed(boolean was) { linkListener(holder[0]).onClosed(was); }
+        });
+        link = holder[0];
+        if (!link.host(adapter)) {
+            link = null;
+            announce(tr("Не удалось начать ожидание.", "Kutishni boshlab bo'lmadi."));
+            return;
+        }
+        btStatus = tr("Ожидание соперника. Пусть он выберет ваш телефон в списке.",
+                "Raqib kutilmoqda. U ro'yxatdan sizning telefoningizni tanlasin.");
+        show(BLUETOOTH, btStatus, false);
+    }
+
+    private void joinGame(BluetoothDevice device) {
+        BluetoothAdapter adapter = adapter();
+        if (adapter == null || !adapter.isEnabled()) {
+            announce(tr("Включите Bluetooth.", "Bluetoothni yoqing."));
+            return;
+        }
+        closeLink();
+        final BtLink[] holder = new BtLink[1];
+        holder[0] = new BtLink(new BtLink.Listener() {
+            @Override public void onConnected(boolean host) { linkListener(holder[0]).onConnected(host); }
+            @Override public void onLine(String line) { linkListener(holder[0]).onLine(line); }
+            @Override public void onClosed(boolean was) { linkListener(holder[0]).onClosed(was); }
+        });
+        link = holder[0];
+        link.connect(adapter, device);
+        btStatus = tr("Соединяюсь. Другой телефон должен ждать соперника.", "Ulanmoqda. Ikkinchi telefon kutayotgan bo'lishi kerak.");
+        show(BLUETOOTH, btStatus, false);
     }
 
     // ---------- settings and help ----------
