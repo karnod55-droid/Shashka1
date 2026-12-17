@@ -79,6 +79,31 @@ public class GameTest {
             if (game.winner == Game.WHITE) wins++;
         }
         check(wins >= 3, "hard beats easy: " + wins);
+        // Every card of the IDF draw table must give a legal starting position.
+        int shortCards = 0;
+        for (int n = 1; n <= Cards.COUNT; n++) {
+            Game g = new Game(n);
+            int white = 0, black = 0;
+            for (int p : g.board) {
+                if (p > 0) white++;
+                if (p < 0) black++;
+            }
+            check(g.baseMoves > 0 ? white > 8 && black > 8 : white == 12 && black == 12, "pieces in card " + n);
+            check(g.winner == 0 && !g.moves().isEmpty(), "playable card " + n);
+            if (g.baseMoves > 0) shortCards++;
+            check(g.baseMoves == 0 || g.history.size() == g.baseMoves, "base moves " + n);
+            Game copy = Game.load(g.save(), 0);
+            check(java.util.Arrays.equals(copy.board, g.board) && copy.turn == g.turn && copy.card == n, "card load " + n);
+            // The card followed by some play still saves and loads.
+            for (int ply = 0; ply < 12 && g.winner == 0; ply++) g.play(Game.choose(g.board, g.turn, 0, random));
+            copy = Game.load(g.save(), 0);
+            check(java.util.Arrays.equals(copy.board, g.board) && copy.turn == g.turn && copy.history.size() == g.history.size(),
+                    "card replay " + n);
+            Game back = Game.load(g.save(), 100);
+            check(back.history.size() == back.baseMoves, "undo stops at the card " + n);
+        }
+        System.out.println("Cards: " + shortCards + " opening cards, " + (Cards.COUNT - shortCards) + " position cards");
+        check(Cards.label(780).equals("XXX-26") && Cards.label(27).equals("II-1"), "card labels");
         System.out.println("All tests passed");
     }
 }

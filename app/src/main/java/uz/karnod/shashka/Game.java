@@ -37,6 +37,12 @@ final class Game {
     int turn = WHITE;
     /** 0 while the game goes on, otherwise WHITE, BLACK or DRAW. */
     int winner;
+    /** Number of the IDF draw card the game started from, 0 for the ordinary start. */
+    int card;
+    /** Moves of a short card that were made before the players' own moves. */
+    int baseMoves;
+    /** Pieces a relocation card moved: {side, from, to}. */
+    final List<int[]> placed = new ArrayList<>();
     private int quietKingMoves;
     private final List<String> positions = new ArrayList<>();
 
@@ -47,6 +53,57 @@ final class Game {
             if (i / 8 > 4) board[i] = -1;
         }
         positions.add(key());
+    }
+
+    /** Starts from a card of the draw table. */
+    Game(int number) {
+        this();
+        card = number;
+        String[] parts = Cards.get(number).split(" ");
+        if (parts[0].equals("S")) {
+            for (int i = 1; i < parts.length; i++) {
+                int file = parts[i].charAt(0) - 'a';
+                int to = square(parts[i].substring(1));
+                Move found = null;
+                for (Move m : moves()) {
+                    if (m.from() % 8 == file && m.to() == to) {
+                        if (found != null) throw new IllegalStateException("ambiguous " + parts[i] + " in card " + number);
+                        found = m;
+                    }
+                }
+                if (found == null) throw new IllegalStateException("illegal " + parts[i] + " in card " + number);
+                play(found);
+            }
+            baseMoves = history.size();
+        } else {
+            int[] piece = new int[2], from = new int[2], to = new int[2];
+            boolean[] moved = new boolean[2];
+            for (int side = 0; side < 2; side++) {
+                String token = parts[1 + side];
+                if (token.equals("---")) continue;
+                from[side] = square(token.substring(0, 2));
+                to[side] = square(token.substring(3));
+                piece[side] = board[from[side]];
+                moved[side] = true;
+                if (piece[side] * (side == 0 ? 1 : -1) <= 0) throw new IllegalStateException("no piece " + token);
+            }
+            for (int side = 0; side < 2; side++) if (moved[side]) board[from[side]] = 0;
+            for (int side = 0; side < 2; side++) {
+                if (!moved[side]) continue;
+                if (board[to[side]] != 0) throw new IllegalStateException("occupied in card " + number);
+                board[to[side]] = piece[side];
+                placed.add(new int[]{side == 0 ? WHITE : BLACK, from[side], to[side]});
+            }
+            turn = WHITE;
+            positions.clear();
+            positions.add(key());
+            if (generate(board, turn).isEmpty()) winner = BLACK;
+        }
+    }
+
+    /** "e3" to 20. */
+    static int square(String name) {
+        return (name.charAt(1) - '1') * 8 + name.charAt(0) - 'a';
     }
 
     static boolean dark(int square) {
@@ -174,13 +231,19 @@ final class Game {
 
     String save() {
         StringBuilder s = new StringBuilder();
-        for (Move m : history) s.append(m.encode()).append(';');
+        if (card > 0) s.append('C').append(card).append('|');
+        for (int i = baseMoves; i < history.size(); i++) s.append(history.get(i).encode()).append(';');
         return s.toString();
     }
 
     /** Replays a saved game without its last {@code drop} moves. */
     static Game load(String saved, int drop) {
-        Game game = new Game();
+        int number = 0;
+        if (saved.startsWith("C")) {
+            number = Integer.parseInt(saved.substring(1, saved.indexOf('|')));
+            saved = saved.substring(saved.indexOf('|') + 1);
+        }
+        Game game = number > 0 ? new Game(number) : new Game();
         String[] parts = saved.isEmpty() ? new String[0] : saved.split(";");
         for (int i = 0; i < parts.length - drop; i++) {
             Move found = null;

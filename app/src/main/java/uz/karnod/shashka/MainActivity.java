@@ -38,7 +38,7 @@ import java.util.Set;
 import java.util.Random;
 
 public class MainActivity extends Activity implements ReaderLayout.Listener {
-    private static final int MENU = 0, GAME = 1, SETTINGS = 2, HELP = 3, TALKBACK = 4, BLUETOOTH = 5;
+    private static final int MENU = 0, GAME = 1, SETTINGS = 2, HELP = 3, TALKBACK = 4, BLUETOOTH = 5, FLYING = 6;
     private static final int RU = 0, UZ = 1;
     private static final float[] RATES = {0.8f, 1f, 1.3f, 1.6f, 2f, 2.5f};
 
@@ -272,6 +272,7 @@ public class MainActivity extends Activity implements ReaderLayout.Listener {
         else if (screen == SETTINGS) buildSettings();
         else if (screen == HELP) buildHelp();
         else if (screen == BLUETOOTH) buildBluetooth();
+        else if (screen == FLYING) buildFlying();
         else buildTalkback();
     }
 
@@ -316,6 +317,9 @@ public class MainActivity extends Activity implements ReaderLayout.Listener {
         }
         button(tr("Новая игра с телефоном", "Telefon bilan yangi o'yin"), () -> start(false));
         button(tr("Новая игра вдвоём", "Ikki kishilik yangi o'yin"), () -> start(true));
+        button(tr("Летающие шашки (Жеребьёвка IDF)", "Uchar shashka (IDF qur'a)"),
+                () -> show(FLYING, tr("Летающие шашки. Перед партией выпадает карточка IDF.",
+                        "Uchar shashka. O'yin oldidan IDF kartochkasi tushadi."), true));
         button(tr("Игра по Bluetooth", "Bluetooth orqali o'yin"),
                 () -> show(BLUETOOTH, tr("Игра по Bluetooth.", "Bluetooth orqali o'yin."), true));
         button(tr("Настройки", "Sozlamalar"), () -> show(SETTINGS, tr("Настройки.", "Sozlamalar."), true));
@@ -338,6 +342,10 @@ public class MainActivity extends Activity implements ReaderLayout.Listener {
         back();
         String status = game.winner != 0 ? resultText() : turnText();
         button(status, () -> announce(message.isEmpty() ? status : message));
+        if (game.card > 0) {
+            String label = tr("Карточка ", "Kartochka ") + game.card + ", " + Cards.label(game.card);
+            button(label, () -> announce(cardText()));
+        }
         board.setFlipped(!twoPlayers() && human() == Game.BLACK);
         updateBoard();
         add(board);
@@ -350,6 +358,10 @@ public class MainActivity extends Activity implements ReaderLayout.Listener {
                 path.clear();
                 show(GAME, tr("Выбор отменён.", "Tanlov bekor qilindi."), false);
             });
+        }
+        if (game.winner != 0 && game.card > 0 && prefs.getInt("stage", 0) == 1) {
+            button(tr("Вторая партия с этой карточкой, смена цвета", "Shu kartochka bilan ikkinchi o'yin, rang almashadi"),
+                    () -> begin(twoPlayers(), game.card, true));
         }
         if (game.winner != 0) button(tr("Новая игра", "Yangi o'yin"), () -> start(twoPlayers()));
     }
@@ -478,18 +490,71 @@ public class MainActivity extends Activity implements ReaderLayout.Listener {
     }
 
     private void start(boolean two) {
+        begin(two, 0, false);
+    }
+
+    /** Starts a game, from a card of the IDF draw table if number is not 0. */
+    private void begin(boolean two, int number, boolean second) {
         closeLink();
         generation++;
         thinking = false;
-        prefs.edit().putBoolean("two", two).putInt("human", prefs.getInt("color", Game.WHITE)).apply();
-        game = new Game();
+        int color = second ? -prefs.getInt("human", Game.WHITE) : prefs.getInt("color", Game.WHITE);
+        boolean micro = number > 0 && prefs.getBoolean("micro", true);
+        prefs.edit().putBoolean("two", two).putInt("human", color).putInt("stage", micro ? (second ? 2 : 1) : 0).apply();
+        game = number > 0 ? new Game(number) : new Game();
         path.clear();
         save();
         String text = tr("Новая игра. ", "Yangi o'yin. ");
-        if (!two) text += human() == Game.WHITE ? tr("Вы играете белыми. ", "Siz oqlar bilan o'ynaysiz. ")
+        if (number > 0) text += cardText() + " ";
+        if (!two) text += color == Game.WHITE ? tr("Вы играете белыми. ", "Siz oqlar bilan o'ynaysiz. ")
                 : tr("Вы играете чёрными. ", "Siz qoralar bilan o'ynaysiz. ");
+        else if (second) text += tr("Поменяйтесь местами. ", "O'rinlarni almashtiring. ");
         show(GAME, text + turnText(), true);
         computerIfNeeded(text);
+    }
+
+    private void drawCard(boolean two) {
+        begin(two, 1 + random.nextInt(Cards.COUNT), false);
+    }
+
+    /** Says which card fell and what it puts on the board. */
+    private String cardText() {
+        StringBuilder text = new StringBuilder(tr("Жеребьёвка. Карточка номер ", "Qur'a. Kartochka raqami ")).append(game.card)
+                .append(", ").append(Cards.label(game.card)).append(". ");
+        if (game.baseMoves > 0) {
+            text.append(tr("Начальные ходы. ", "Boshlang'ich yurishlar. "));
+            for (int i = 0; i < game.baseMoves; i++) {
+                text.append(i % 2 == 0 ? tr("Белые: ", "Oqlar: ") : tr("Чёрные: ", "Qoralar: ")).append(moveText(game.history.get(i)));
+            }
+        } else {
+            text.append(tr("Расстановка. ", "Joylashuv. "));
+            boolean white = false, black = false;
+            for (int[] m : game.placed) {
+                if (m[0] == Game.WHITE) white = true;
+                else black = true;
+                text.append(m[0] == Game.WHITE ? tr("Белая шашка с ", "Oq dona ") : tr("Чёрная шашка с ", "Qora dona "))
+                        .append(square(m[1])).append(tr(" на ", " dan ")).append(square(m[2]))
+                        .append(tr(". ", " ga ko'chirildi. "));
+            }
+            if (!white) text.append(tr("Белые без перестановки. ", "Oqlarda ko'chirish yo'q. "));
+            if (!black) text.append(tr("Чёрные без перестановки. ", "Qoralarda ko'chirish yo'q. "));
+        }
+        return text.toString();
+    }
+
+    private void buildFlying() {
+        back();
+        String rules = tr("Русские шашки: дамка летающая, простая шашка бьёт вперёд и назад, бить обязательно. Перед партией выпадает одна из 780 карточек IDF.",
+                "Rus shashkasi: damka uchar, oddiy dona oldinga va orqaga uradi, urish majburiy. O'yin oldidan IDFning 780 ta kartochkasidan biri tushadi.");
+        button(rules, () -> announce(rules));
+        button(tr("Играть с телефоном", "Telefon bilan o'ynash"), () -> drawCard(false));
+        button(tr("Играть вдвоём", "Ikki kishi o'ynash"), () -> drawCard(true));
+        boolean micro = prefs.getBoolean("micro", true);
+        button(tr("Микроматч, две партии со сменой цвета: ", "Mikromatch, ranglar almashadigan ikki o'yin: ")
+                + (micro ? tr("включён", "yoqilgan") : tr("выключен", "o'chirilgan")), () -> {
+            prefs.edit().putBoolean("micro", !micro).apply();
+            show(FLYING, !micro ? tr("Микроматч включён.", "Mikromatch yoqildi.") : tr("Микроматч выключен.", "Mikromatch o'chirildi."), false);
+        });
     }
 
     private void save() {
@@ -550,7 +615,7 @@ public class MainActivity extends Activity implements ReaderLayout.Listener {
             announce(tr("В игре по Bluetooth отмена недоступна.", "Bluetooth o'yinida qaytarish yo'q."));
             return;
         }
-        if (game.history.isEmpty()) {
+        if (game.history.size() <= game.baseMoves) {
             announce(tr("Отменять нечего.", "Qaytaradigan yurish yo'q."));
             return;
         }
@@ -561,7 +626,7 @@ public class MainActivity extends Activity implements ReaderLayout.Listener {
         int drop = 1;
         Game previous = Game.load(saved, drop);
         // Against the phone, go back to the player's own turn.
-        while (!twoPlayers() && previous.turn != human() && !previous.history.isEmpty()) {
+        while (!twoPlayers() && previous.turn != human() && previous.history.size() > previous.baseMoves) {
             previous = Game.load(saved, ++drop);
         }
         game = previous;
