@@ -23,7 +23,7 @@ jobs:
       - name: Test game rules
         run: |
           mkdir -p /tmp/rules
-          javac -d /tmp/rules app/src/main/java/uz/karnod/shashka/Game.java tests/GameTest.java
+          javac -d /tmp/rules app/src/main/java/uz/karnod/shashka/Game.java app/src/main/java/uz/karnod/shashka/Cards.java tests/GameTest.java
           java -cp /tmp/rules uz.karnod.shashka.GameTest
       - name: Build APK
         run: gradle --no-daemon :app:assembleDebug
